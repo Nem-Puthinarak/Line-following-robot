@@ -13,7 +13,7 @@ Raspberry Pi + USB camera follows a black line; ESP32 drives the 4 motors.
 <img width="300" alt="Robot hardware" src="https://github.com/user-attachments/assets/3c3648da-6f16-4948-b3ed-2f6304144eda" />
 
 ## Files
-- `line_follower/line_follower.ino` – ESP32 motor code
+- `camera/camera.ino` – ESP32 motor code
 - `line_follower.py` – Raspberry Pi line following + video stream
 
 ## Instructions
