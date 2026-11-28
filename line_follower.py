@@ -7,22 +7,19 @@ import time
 import glob
 import traceback
 
-# =====================================================
-# CONFIGURATION
-# =====================================================
+# ===== CONFIG =====
 
-SERIAL_PORT = None          # None = auto-detect the ESP32
+SERIAL_PORT = None          # None = auto-detect
 BAUD = 115200
 
-# "DRIVE"     -> "DRIVE,left,right"  (smooth, recommended)
-# "DIRECTION" -> "FORWARD,65" / "LEFT,50" / "RIGHT,50" / "STOP,0"
+# "DRIVE" or "DIRECTION"
 COMMAND_MODE = "DRIVE"
 
 CAMERA_INDEX = 0
 FRAME_W = 640
 FRAME_H = 480
 
-# ---- line detection ----
+# line detection
 BLACK_V_MAX = 110
 MIN_LINE_PIXELS = 500
 
@@ -31,13 +28,13 @@ NEAR_STRIP = (0.65, 0.95)
 FAR_WEIGHT = 0.40
 NEAR_WEIGHT = 0.60
 
-# ---- 3-zone view (left / centre / right thirds of the image) ----
-ZONE_LEFT_X = 1 / 3         # line left of this  -> LEFT zone
-ZONE_RIGHT_X = 2 / 3        # line right of this -> RIGHT zone
+# zones (thirds)
+ZONE_LEFT_X = 1 / 3         # left zone edge
+ZONE_RIGHT_X = 2 / 3        # right zone edge
 
-# ---- steering ----
+# steering
 BASE_SPEED = 45
-MIN_SPEED = 40              # motors stall below this, so small values -> 0
+MIN_SPEED = 40              # stall speed
 MAX_SPEED = 70
 TURN_REVERSE_MAX = 40
 
@@ -46,7 +43,7 @@ KD = 2.5
 ERROR_SMOOTHING = 0.6
 MAX_CORRECTION = 40
 
-# ---- line lost ----
+# line lost
 LINE_LOST_GRACE = 0.35
 SEARCH_SPEED = 65
 SEARCH_FIRST_SWEEP = 2.0
@@ -54,19 +51,17 @@ SEARCH_SWEEP_GROWTH = 1.0
 SEARCH_TIMEOUT = 15.0
 FOUND_CONFIRM_FRAMES = 2
 
-# ---- auto-resume after a stop ----
+# auto-resume
 RESUME_HOLD = 1.0
 
-# ---- DIRECTION mode only ----
+# DIRECTION mode only
 TURN_SPEED_MIN = 45
 TURN_SPEED_MAX = 60
 STRAIGHT_BAND = 20
 
 DEBUG_MASK = True
 
-# =====================================================
-# SERIAL
-# =====================================================
+# ===== SERIAL =====
 
 
 def find_port():
@@ -87,7 +82,7 @@ if SERIAL_PORT is None:
 print("Serial:", SERIAL_PORT)
 
 ser = serial.Serial(SERIAL_PORT, BAUD, timeout=0.01, write_timeout=0.05)
-time.sleep(2)  # opening the port resets the ESP32
+time.sleep(2)  # ESP32 resets on open
 
 serial_lock = threading.Lock()
 
@@ -96,7 +91,7 @@ last_cmd_time = 0.0
 
 
 def drain_serial():
-    """Throw away anything the ESP32 sends so the input buffer never fills up."""
+    """Discard incoming data."""
     try:
         with serial_lock:
             if ser.in_waiting:
@@ -110,7 +105,7 @@ def write_cmd(cmd, force=False):
 
     now = time.monotonic()
 
-    # unchanged commands are repeated every 0.1 s as a keep-alive
+    # resend same cmd every 0.1 s
     if not force and cmd == last_cmd and now - last_cmd_time < 0.10:
         return
 
@@ -131,9 +126,9 @@ def send_motors(left, right, force=False):
         write_cmd(f"DRIVE,{left},{right}", force)
         return
 
-    # ---- DIRECTION mode ----
+    # DIRECTION mode
     if left <= 0 and right <= 0 and left == right:
-        write_cmd("STOP,0", force)      # stop (reverse not supported here)
+        write_cmd("STOP,0", force)
         return
 
     diff = left - right
@@ -149,9 +144,7 @@ def stop_robot(force=True):
     send_motors(0, 0, force=force)
 
 
-# =====================================================
-# CAMERA
-# =====================================================
+# ===== CAMERA =====
 
 cap = cv2.VideoCapture(CAMERA_INDEX)
 cap.set(cv2.CAP_PROP_FOURCC, cv2.VideoWriter_fourcc(*"MJPG"))
@@ -162,9 +155,7 @@ cap.set(cv2.CAP_PROP_BUFFERSIZE, 1)
 if not cap.isOpened():
     raise RuntimeError("Cannot open camera")
 
-# =====================================================
-# LINE DETECTION
-# =====================================================
+# ===== LINE DETECTION =====
 
 KERNEL = np.ones((5, 5), np.uint8)
 
@@ -195,7 +186,7 @@ def strip_centroid(mask, y1r, y2r):
 
 
 def detect_line(mask):
-    """Returns (found, error -1..1, points)."""
+    """-> (found, error, points)"""
     h, w = mask.shape[:2]
 
     far = strip_centroid(mask, *FAR_STRIP)
@@ -220,11 +211,11 @@ def detect_line(mask):
 
 
 def line_zone(points, w):
-    """Zone of the nearest line point: -1 LEFT, 0 CENTER, 1 RIGHT (None = no line)."""
+    """-1 left, 0 center, 1 right"""
     if not points:
         return None
 
-    cx = points[-1][0]          # near point is appended last
+    cx = points[-1][0]          # near point
 
     if cx < ZONE_LEFT_X * w:
         return -1
@@ -233,9 +224,7 @@ def line_zone(points, w):
     return 0
 
 
-# =====================================================
-# CONTROL STATE
-# =====================================================
+# ===== STATE =====
 
 frame_lock = threading.Lock()
 display_frame = None
@@ -245,8 +234,8 @@ status_text = "STARTING"
 
 smooth_error = 0.0
 last_error = 0.0
-last_side = 1               # 1 = line was to the right, -1 = left
-last_zone = 0               # last zone the line was seen in: -1 left, 0 centre, 1 right
+last_side = 1               # 1 right, -1 left
+last_zone = 0               # last seen zone
 last_time = time.monotonic()
 last_seen = time.monotonic()
 
@@ -265,12 +254,10 @@ running = True
 
 
 def shape_speed(speed):
-    """Clamp a wheel speed; tiny values only stall the motor so -> 0."""
+    """Clamp speed, avoid stall."""
     speed = float(np.clip(speed, -TURN_REVERSE_MAX, MAX_SPEED))
 
     if abs(speed) < MIN_SPEED:
-        # Only cut to 0 when clearly below the stall speed. Values in between
-        # are lifted to MIN_SPEED so the wheel doesn't flick on/off.
         if abs(speed) < MIN_SPEED * 0.5:
             return 0
         return MIN_SPEED if speed > 0 else -MIN_SPEED
@@ -289,9 +276,7 @@ def set_stopped(text):
     stop_robot(force=True)
 
 
-# =====================================================
-# LINE FOLLOWING
-# =====================================================
+# ===== FOLLOW =====
 
 def follow(error):
     global smooth_error, last_error, last_side, last_time, last_left, last_right
@@ -329,9 +314,7 @@ def follow(error):
     return new_error, left, right
 
 
-# =====================================================
-# LINE SEARCH
-# =====================================================
+# ===== SEARCH =====
 
 def start_search():
     global state, search_start, search_phase_start, search_sweep, search_dir, found_count
@@ -343,7 +326,7 @@ def start_search():
     found_count = 0
 
     if last_zone != 0:
-        search_dir = last_zone          # line slipped out of the left/right third
+        search_dir = last_zone
     elif last_error > 0.05:
         search_dir = 1
     elif last_error < -0.05:
@@ -390,9 +373,7 @@ def search_step(found, error):
         send_motors(-SEARCH_SPEED, SEARCH_SPEED)
 
 
-# =====================================================
-# MAIN STEP
-# =====================================================
+# ===== MAIN LOOP =====
 
 def control_step():
     global display_frame, state, status_text, last_seen, smooth_error, last_time, last_zone
@@ -416,7 +397,7 @@ def control_step():
 
     now = time.monotonic()
 
-    # ---------------- follow ----------------
+    # follow
     if state == "FOLLOW":
 
         if found:
@@ -432,7 +413,7 @@ def control_step():
             start_search()
             status_text = "LINE LOST - SEARCH"
 
-    # ---------------- search ----------------
+    # search
     elif state == "SEARCH":
 
         search_step(found, error)
@@ -440,7 +421,7 @@ def control_step():
         if state == "SEARCH":
             status_text = f"SEARCH {'RIGHT' if search_dir == 1 else 'LEFT'}"
 
-    # ---------------- stopped (auto-resume) ----------------
+    # stopped
     elif state == "STOPPED":
 
         stop_robot(force=False)
@@ -453,7 +434,7 @@ def control_step():
             last_seen = now
             print("[RESUME] line visible")
 
-    # ---------------- overlay ----------------
+    # overlay
     h, w = frame.shape[:2]
 
     for (y1r, y2r), color in ((FAR_STRIP, (255, 165, 0)), (NEAR_STRIP, (0, 255, 0))):
@@ -461,7 +442,7 @@ def control_step():
 
     cv2.line(frame, (w // 2, 0), (w // 2, h), (255, 255, 255), 1)
 
-    # 3 zones: highlight the one the line is in
+    # highlight zone
     zy1 = int(FAR_STRIP[0] * h)
     zy2 = int(NEAR_STRIP[1] * h)
     zx1 = int(ZONE_LEFT_X * w)
@@ -517,9 +498,7 @@ def robot_controller():
     stop_robot()
 
 
-# =====================================================
-# WEB (video only; one controller thread, any number of viewers)
-# =====================================================
+# ===== WEB STREAM =====
 
 app = Flask(__name__)
 
